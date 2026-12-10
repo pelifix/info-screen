@@ -7,7 +7,7 @@
 //   Every CFG.showEveryMs, a show: the lights chase, then sparkle; the snow turns extra heavy and gusty, the garlands
 //   sway harder and the baubles swing, and Santa flies back and forth in his reindeer sleigh (six passes) dropping presents onto the snow.
 //   URL: ?xmas=on (force on outside the season), ?xmas=off, ?xmas=show (on, and a show a few seconds after load),
-//   ?xmas=<mood> (on, holding one weather mood, e.g. ?xmas=storm).
+//   ?xmas=<mood> (on, holding one weather mood, e.g. ?xmas=storm), ?xmas=fps (on, with a frame-rate readout bottom left).
 //   Key: J steps through every effect (each mood, windy ones from both sides, then the show), with a label.
 (function() {
     'use strict';
@@ -18,6 +18,7 @@
         showMs: 105 * 1000,             // length of one show (fits six Santa passes)
         showFlakes: 520,                // snow during a show (at least; a storm may already bring more)
         maxFlakes: 650,                 // hard ceiling; lowered automatically if the kiosk can't keep up
+        garlandFps: 30,                 // swaying garlands redraw at most this often (15 if the kiosk can't keep up)
         backShare: 0.45,                // share of flakes far enough away to fall behind the panels
         maxPile: 8,                     // px of settled snow a panel edge can hold
         meltPerSec: 0.01,               // px per second
@@ -52,7 +53,7 @@
     }
     function wanted() {
         if (param === 'off') return false;
-        if (param === 'on' || param === 'show' || MOODS.some(function(m) { return m.name === param; })) return true;
+        if (param === 'on' || param === 'show' || param === 'fps' || MOODS.some(function(m) { return m.name === param; })) return true;
         return inSeason(new Date());
     }
 
@@ -661,9 +662,13 @@
         topAmp += (2 + 3 * wa + 6 * lvl - topAmp) * Math.min(1, dt * 0.5);
         left.bend = sideBend;
         top.sag = topSag;
-        left.render(t);                                     // every frame (not at the lights' 15 fps): the motion must be smooth
+        // Redraw at garFps (30, or 15 on a struggling kiosk): the motion is slow, a few px a second, so that is smooth enough
+        if (t * 1000 - lastGarland < 1000 / garFps - 4) return;
+        lastGarland = t * 1000; garFrames++;
+        left.render(t);
         top.render(t);
     }
+    var garFps = CFG.garlandFps, lastGarland = 0, garFrames = 0;
     // Each top swag hangs between two bows that stay put, and bobs on its own: its middle dips and lifts (first mode),
     // and its low point drifts a little to either side (second mode). Every swag has its own pace and phase.
     var topAmp = 2;
@@ -878,6 +883,20 @@
 
     /* ═══ frame loop ═══ */
     var raf = null, last = 0, lastRaw = 0, lastDeco = 0, odd = false, slowSince = 0, fastSince = 0, MAX_FLAKES = CFG.maxFlakes;
+    var garSlowSince = 0, garFastSince = 0;
+
+    // ?xmas=fps: a small readout, bottom left, updated every second, to see how the kiosk copes
+    var meter = null, mStart = 0, mFrames = 0, mLate = 0, mWorst = 0, mGar = 0;
+    function meterTick(now, raw, target) {
+        if (!mStart) { mStart = now; mGar = garFrames; }
+        mFrames++; if (raw > 26) mLate++; if (raw > mWorst) mWorst = raw;
+        if (now - mStart < 1000) return;
+        var sec = (now - mStart) / 1000;
+        meter.textContent = Math.round(mFrames / sec) + ' fps  ·  late ' + Math.round(100 * mLate / mFrames) + '%  ·  worst ' + Math.round(mWorst) + ' ms' +
+            '\nsnow ' + flakes.length + ' / ' + target + ' (max ' + CFG.maxFlakes + ')  ·  garlands ' + Math.round((garFrames - mGar) / sec) + ' fps (cap ' + garFps + ')' +
+            '\nshow ' + curLvl.toFixed(2) + '  ·  santas ' + santas.length + '  gifts ' + gifts.length + '  ·  ' + window.innerWidth + '×' + window.innerHeight + ' @' + (window.devicePixelRatio || 1).toFixed(2);
+        mStart = now; mFrames = mLate = 0; mWorst = 0; mGar = garFrames;
+    }
     function frame() {
         raf = requestAnimationFrame(frame);
         var now = performance.now();                   // same clock as showStart (rAF stamps can lag behind it)
@@ -887,6 +906,7 @@
         var dtw = Math.min(0.06, (now - (last || now)) / 1000);
         easeWeather(dtw);
         var target = Math.min(CFG.maxFlakes, Math.round(wx.flakes + Math.max(0, CFG.showFlakes - wx.flakes) * lvl));
+        if (meter) meterTick(now, raw, target);
         odd = !odd;
         if (target < 150 && odd) return;               // light snow: 30 fps is plenty
         var dt = dtw;
@@ -905,6 +925,18 @@
                 if (!fastSince) fastSince = now;
                 else if (now - fastSince > 30000) { CFG.maxFlakes = Math.min(MAX_FLAKES, Math.round(CFG.maxFlakes * 1.1)); fastSince = 0; }
             } else if (raw >= 20) fastSince = 0;
+        }
+        // The garlands have their own guard (it also applies when there is little snow to cut): 15 fps while frames run late
+        if (raw > 26) {
+            garFastSince = 0;
+            if (!garSlowSince) garSlowSince = now;
+            else if (garFps > 15 && now - garSlowSince > 3000) { garFps = 15; console.log('[Jul] slow frames, garlands → 15 fps'); }
+        } else {
+            garSlowSince = 0;
+            if (raw < 20 && garFps < CFG.garlandFps) {
+                if (!garFastSince) garFastSince = now;
+                else if (now - garFastSince > 30000) { garFps = CFG.garlandFps; garFastSince = 0; console.log('[Jul] garlands → ' + garFps + ' fps'); }
+            } else if (raw >= 20) garFastSince = 0;
         }
 
         for (var add = 0; flakes.length < target && add < 12; add++) flakes.push(newFlake(true));
@@ -964,7 +996,9 @@
         '.xmas-label { position: fixed; left: 50%; top: 120px; z-index: 8700; transform: translateX(-50%); pointer-events: none;' +
         ' padding: 8px 18px; border-radius: 20px; background: rgba(8,12,20,0.78); color: #f0f4fa; font: 600 1rem var(--font-display, sans-serif);' +
         ' letter-spacing: 1px; opacity: 0; transition: opacity 0.4s; }' +
-        '.xmas-label.on { opacity: 1; }';
+        '.xmas-label.on { opacity: 1; }' +
+        '.xmas-meter { position: fixed; left: 90px; bottom: 90px; z-index: 8700; pointer-events: none; white-space: pre; padding: 6px 10px;' +
+        ' border-radius: 6px; background: rgba(0,0,0,0.75); color: #9fe8a8; font: 12px/1.5 ui-monospace, Consolas, monospace; }';
     var styleEl = null, surfTimer = null;
     function resize() {
         W = window.innerWidth; H = window.innerHeight;
@@ -996,6 +1030,7 @@
         window.addEventListener('resize', resize);
         raf = requestAnimationFrame(frame);
         showTimer = setTimeout(function() { show(); everyTimer = setInterval(show, CFG.showEveryMs); }, param === 'show' ? 4000 : CFG.firstShowMs);
+        if (param === 'fps') { meter = document.createElement('div'); meter.className = 'xmas-meter'; meter.textContent = '…'; document.body.appendChild(meter); }
         console.log('[Jul] on');
     }
     function stop() {
@@ -1008,6 +1043,7 @@
         clearTimeout(sparkleTimer); clearTimeout(labelTimer);
         santaTimers.forEach(clearTimeout); santaTimers = []; santas = []; gifts = []; trail = []; curLvl = 0;
         if (labelEl) { labelEl.remove(); labelEl = null; }
+        if (meter) { meter.remove(); meter = null; }
         front.remove(); back.remove(); styleEl.remove();
         document.body.classList.remove('xmas');
         flakes = []; surfaces = [];
