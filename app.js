@@ -2975,6 +2975,10 @@
         }, CONFIG.heroInterval);
     }
 
+    if (window.InfoKeys) {
+        InfoKeys.add('ArrowRight', '→', 'Neste hovedsak');
+        InfoKeys.add('ArrowDown', '↓', 'Bla videre i nyhetene');
+    }
     document.addEventListener('keydown', function(e) {
         if (e.key === 'ArrowRight') {
             if (heroItems.length <= 1) return;

@@ -1051,6 +1051,7 @@
     }
     function check() { if (wanted()) start(); else stop(); }
 
+    if (window.InfoKeys) InfoKeys.add(['j', 'J'], 'J', 'Jul: neste effekt (vær og vind, så Show)');
     document.addEventListener('keydown', function(e) {
         if (e.key === 'j' || e.key === 'J') nextEffect();
     });
