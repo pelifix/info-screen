@@ -321,17 +321,39 @@
         this.ctx = sizeCanvas(this.el, this.w, this.h, this.dpr);
         var cctx = sizeCanvas(this.cache, this.w, this.h, this.dpr);
         var parts = this.build(cctx, rng(this.seed), this.w, this.h);
-        this.bulbs = parts.bulbs || []; this.baubles = parts.baubles || [];
+        this.bulbs = parts.bulbs || []; this.baubles = parts.baubles || []; this.len = parts.len || this.h; this.swags = parts.swags;
         this.render(performance.now() / 1000);          // resizing clears the canvas: never leave it blank until the next tick
     };
     Deco.prototype.render = function(t) {
-        var ctx = this.ctx, self = this;
+        var ctx = this.ctx, self = this, bend = this.bend, d = this.dpr;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, this.el.width, this.el.height);
-        ctx.drawImage(this.cache, 0, 0);
-        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-        this.baubles.forEach(function(bb) { drawBauble(ctx, bb, t); });
-        this.bulbs.forEach(function(b) { drawBulb(ctx, b, bulbBrightness(b, t, self.mode)); });
+        var sag = this.sag, STRIP = 4, ch = this.cache.height, cw = this.cache.width;
+        if (bend) {
+            // A flexible garland: drawn in thin horizontal strips, each shifted sideways by the bend at its height
+            for (var y = 0; y < this.h; y += STRIP) {
+                var sh = Math.min(STRIP, this.h - y);
+                ctx.drawImage(this.cache, 0, y * d, cw, sh * d, bend(y + sh / 2, t) * d, y * d, cw, sh * d);
+            }
+        } else if (sag) {
+            // Swags: the band along the screen top (fringe, bows) stays put in one piece; below it, thin vertical strips
+            // are each shifted down by the sag at their x (near the bows, where both meet, the sag is ~0: no seam)
+            var still = Math.min(this.w, sag.still), band = sag.band, bh = band * d;
+            ctx.drawImage(this.cache, 0, 0, cw, bh, 0, 0, cw, bh);
+            for (var x = 0; x < still; x += STRIP) {
+                var sw = Math.min(STRIP, still - x);
+                ctx.drawImage(this.cache, x * d, bh, sw * d, ch - bh, x * d, bh + sag.dy(x + sw / 2, t) * d, sw * d, ch - bh);
+            }
+            if (still < this.w) ctx.drawImage(this.cache, still * d, bh, cw - still * d, ch - bh, still * d, bh, cw - still * d, ch - bh);
+        } else ctx.drawImage(this.cache, 0, 0);
+        ctx.setTransform(d, 0, 0, d, 0, 0);
+        function at(px, py, draw) {
+            var ox = bend ? bend(py, t) : 0, oy = sag && px < sag.still ? sag.dy(px, t) : 0;
+            if (!ox && !oy) { draw(); return; }
+            ctx.save(); ctx.translate(ox, oy); draw(); ctx.restore();
+        }
+        this.baubles.forEach(function(bb) { at(bb.x, bb.y, function() { drawBauble(ctx, bb, t); }); });
+        this.bulbs.forEach(function(b) { at(b.x, b.y, function() { drawBulb(ctx, b, bulbBrightness(b, t, self.mode)); }); });
     };
     Deco.prototype.remove = function() { this.el.remove(); };
 
@@ -363,7 +385,7 @@
                                                ph: r() * 6, sp: 1.1 + r() * 0.6, swing: 0.12 + r() * 0.08 });
         }
         var fringeWire = fringe.filter(function(p) { return p.x > w; }).map(function(p) { return { x: p.x, y: p.y + 5 }; });
-        return { bulbs: makeBulbs(wire, 38, 4.6, r).concat(makeBulbs(fringeWire, 34, 3.6, r)), baubles: baubles };
+        return { bulbs: makeBulbs(wire, 38, 4.6, r).concat(makeBulbs(fringeWire, 34, 3.6, r)), baubles: baubles, swags: { n: n, step: step, w: w } };
     }
     // Show: a garland hanging down each side, lights wound around it
     // Always on: a garland hanging down the left side, lights wound around it
@@ -377,7 +399,7 @@
         for (y = 150; y < len - 40; y += 230) holly(ctx, 30, y, 18, 0, r);
         cone(ctx, 26, len - 4, 16, 0.2);
         bow(ctx, 30, len - 14, 22);
-        return { bulbs: makeBulbs(wire, 40, 5, r, 30) };
+        return { bulbs: makeBulbs(wire, 40, 5, r, 30), len: len };
     }
 
     /* ═══ snow ═══ */
@@ -623,15 +645,37 @@
     /* ═══ the show ═══ */
     var running = false, showing = false, showStart = 0, showTimer = null, endTimer = null, everyTimer = null;
     var top = null, left = null, decos = [], sparkleTimer = null, santaTimers = [], curLvl = 0;
-    // The garlands always sway a little: the side garland swings from its top, the swags rock very gently.
-    // More in a strong wind, and clearly more in the show's gusts.
+    // The garlands always sway a little; more in a strong wind, and clearly more in the show's gusts.
+    // The side garland bends like a hanging rope, not a stiff stick: the top stays put, and the sway grows towards the
+    // bottom and lags behind there, so a wave runs down it. Its strength eases in and out instead of jumping.
+    var sideAmp = 6, swayT = 0;
+    function sideBend(y, t) {
+        var s = clamp(y / left.len, 0, 1);
+        return sideAmp * (Math.pow(s, 1.6) * Math.sin(t * 1.05 - s * 2.4) + 0.18 * s * s * Math.sin(t * 2.3 - s * 3.5 + 1));
+    }
     function sway(t, lvl) {
         var wa = clamp(Math.abs(curWind) / 90, 0, 1.2);
-        var side = (0.7 + 0.8 * wa + 1.6 * lvl) * Math.sin(t * 1.3) + (0.25 + 0.6 * lvl) * Math.sin(t * 2.9 + 1);
-        var bob = (0.8 + 2 * lvl) * Math.sin(t * 1.7), rock = (0.03 + 0.04 * wa + 0.15 * lvl) * Math.sin(t * 1.1);
-        left.el.style.transform = 'rotate(' + side.toFixed(3) + 'deg)';
-        top.el.style.transform = 'translateY(' + bob.toFixed(2) + 'px) rotate(' + rock.toFixed(3) + 'deg)';
+        var want = 6 + 7 * wa + 14 * lvl;                    // px of sway at the bottom end
+        var dt = clamp(t - (swayT || t), 0, 0.1); swayT = t;
+        sideAmp += (want - sideAmp) * Math.min(1, dt * 0.5);
+        topAmp += (2 + 3 * wa + 6 * lvl - topAmp) * Math.min(1, dt * 0.5);
+        left.bend = sideBend;
+        top.sag = topSag;
+        left.render(t);                                     // every frame (not at the lights' 15 fps): the motion must be smooth
+        top.render(t);
     }
+    // Each top swag hangs between two bows that stay put, and bobs on its own: its middle dips and lifts (first mode),
+    // and its low point drifts a little to either side (second mode). Every swag has its own pace and phase.
+    var topAmp = 2;
+    var topSag = {
+        get still() { return top.swags ? top.swags.w : 0; },   // the slim fringe over the widgets column stays still
+        band: 26,                                              // and so does the fringe along the screen top
+        dy: function(x, t) {
+            var s = top.swags, i = Math.min(s.n - 1, Math.floor(x / s.step)), u = x / s.step - i;
+            var f = 0.8 + 0.45 * ((i * 0.618) % 1), ph = i * 2.1;
+            return topAmp * (Math.sin(Math.PI * u) * Math.sin(t * f + ph) + 0.35 * Math.sin(2 * Math.PI * u) * Math.sin(t * f * 1.6 + ph * 1.3));
+        },
+    };
 
     /* ═══ Santa: sleigh and reindeer flying across the screen, dropping presents (the show) ═══ */
     var santas = [], gifts = [], trail = [];
@@ -903,7 +947,7 @@
 
         if (now - lastDeco > 1000 / CFG.decoFps) {
             lastDeco = now;
-            decos.forEach(function(d) { d.render(t); });
+            decos.forEach(function(d) { if (d !== left && d !== top) d.render(t); });   // the garlands render in sway()
         }
         sway(t, lvl);
     }
@@ -915,8 +959,8 @@
         '.xmas-snow.front { z-index: 8600; }' +
         '.xmas-snow.back { z-index: -1; }' +             /* behind the panels: body must not paint its own background */
         'body.xmas { background: transparent; }' +
-        '.xmas-top { top: 0; left: 0; z-index: 8400; transform-origin: 50% 0; }' +
-        '.xmas-side { top: 0; left: 0; z-index: 8500; transform-origin: 30px 0; }' +
+        '.xmas-top { top: 0; left: 0; z-index: 8400; }' +
+        '.xmas-side { top: 0; left: 0; z-index: 8500; }' +
         '.xmas-label { position: fixed; left: 50%; top: 120px; z-index: 8700; transform: translateX(-50%); pointer-events: none;' +
         ' padding: 8px 18px; border-radius: 20px; background: rgba(8,12,20,0.78); color: #f0f4fa; font: 600 1rem var(--font-display, sans-serif);' +
         ' letter-spacing: 1px; opacity: 0; transition: opacity 0.4s; }' +
@@ -940,7 +984,7 @@
         W = window.innerWidth; H = window.innerHeight;
         fctx = sizeCanvas(front, W, H, 1); bctx = sizeCanvas(back, W, H, 1);
         top = new Deco('xmas-top', function(w) { return { w: w, h: SWAG_H }; }, buildSwags, 7);
-        left = new Deco('xmas-side', function(w, h) { return { w: 80, h: h }; }, buildSide, 11);
+        left = new Deco('xmas-side', function(w, h) { return { w: 110, h: h }; }, buildSide, 11);
         decos = [top, left];
         var forced = MOODS.filter(function(m) { return m.name === param; })[0];   // ?xmas=storm etc. holds one mood
         if (forced) { wxTarget = { flakes: forced.flakes, wind: forced.wind, gust: forced.gust }; console.log('[Jul] vær (fast): ' + forced.name); }
