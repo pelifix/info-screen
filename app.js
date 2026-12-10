@@ -9,8 +9,8 @@
         corsProxies: [
             { name: 'codetabs', url: function(u) { return 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u); } },
             { name: 'redocly',  url: function(u) { return 'https://cors.redoc.ly/' + u; } },
-            // These two strip the browser Origin header (Avinor rejects requests that carry one). Only used when a
-            // source asks for them via opts.proxyOrder: cors.lol rate-limits hard and allorigins is flaky.
+            // These two strip the browser Origin header. Only used when a source asks for them via opts.proxyOrder
+            // (none does today; Avinor used to need them): cors.lol rate-limits hard and allorigins is flaky.
             { name: 'corslol',    onRequest: true, url: function(u) { return 'https://api.cors.lol/?url=' + encodeURIComponent(u); } },
             { name: 'allorigins', onRequest: true, url: function(u) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); } },
         ],
@@ -19,7 +19,7 @@
         feeds: {
             news: 'https://www.nrk.no/toppsaker.rss',
             sport: 'https://www.nrk.no/sport/toppsaker.rss',
-            rogaland: 'https://www.nrk.no/rogaland/toppsaker.rss',
+            rogaland: 'https://www.nrk.no/rogaland.rss',   // the old /rogaland/toppsaker.rss now 302s here, and the redirect has no CORS header
             e24: 'https://e24.no/rss2/',
             aftenbladet: 'https://www.aftenbladet.no/rss',
             vg: 'https://www.vg.no/rss/feed/',
@@ -98,7 +98,7 @@
         bilder:      { label: 'Bilder',      status: 'pending', refresh: CONFIG.imageRefresh,     proxy: 'rss2json' },
         bysykler:    { label: 'Bysykler',    status: 'pending', refresh: CONFIG.bikeRefresh,      proxy: 'none' },
         buss:        { label: 'Buss',        status: 'pending', refresh: CONFIG.busRefresh,       proxy: 'none' },
-        fly:         { label: 'Fly Sola',    status: 'pending', refresh: 5 * 60 * 1000,           proxy: 'cors' },       // Avinor allows one poll per 3 min; the Origin-stripping proxy rate-limits, so 5
+        fly:         { label: 'Fly Sola',    status: 'pending', refresh: 5 * 60 * 1000,           proxy: 'none' },       // Avinor sends CORS now; it allows one poll per 3 min
         konserthus:  { label: 'Konserthus',  status: 'pending', refresh: CONFIG.eventsRefresh,    proxy: 'cors' },
         folken:      { label: 'Folken',      status: 'pending', refresh: CONFIG.eventsRefresh,    proxy: 'cors' },
         tou:         { label: 'Tou',         status: 'pending', refresh: CONFIG.eventsRefresh,    proxy: 'cors' },
@@ -1567,7 +1567,8 @@
 
     /* ═══ FLIGHTS FROM SOLA (Avinor XmlFeed) ═══
        Shares the bottom card with the bus list: 40 s bus, 20 s flights. Times in the feed are UTC; status codes
-       are N new info, E new time, D departed, A arrived, C cancelled. The feed rejects browser Origins, so proxy. */
+       are N new info, E new time, D departed, A arrived, C cancelled. The feed used to reject browser Origins and
+       went through Origin-stripping proxies that kept failing; it now answers with Access-Control-Allow-Origin: *. */
     var FLY_URL = 'https://asrv.avinor.no/XmlFeed/v1.0?airport=SVG&TimeFrom=0&TimeTo=6';   // no direction param = arrivals + departures in one call
     var FLY_AIRPORTS = {
         OSL: 'Oslo', BGO: 'Bergen', TRD: 'Trondheim', TRF: 'Sandefjord Torp', KRS: 'Kristiansand', AES: 'Ålesund', HAU: 'Haugesund',
@@ -1625,7 +1626,7 @@
     async function loadFlights() {
         setSource('fly', 'loading');       // the fetch itself skips status, so mark the start for the belt
         try {
-            var xml = await sourceFetch('fly', FLY_URL, { parse: 'text', skipStatus: true, proxyOrder: ['codetabs', 'corslol', 'allorigins'] });   // redocly forwards Origin → 401; cors.lol rate-limits
+            var xml = await sourceFetch('fly', FLY_URL, { parse: 'text', skipStatus: true });
             flights = parseFlights(xml);
             console.log('[' + SOURCES.fly.label + '] avinor.no → ' + flights.filter(function(f) { return f.dir === 'D'; }).length + ' avganger, ' + flights.filter(function(f) { return f.dir === 'A'; }).length + ' ankomster');
             renderFlights();
@@ -1634,7 +1635,7 @@
         } catch (e) {
             console.log('[' + SOURCES.fly.label + '] avinor.no → ERROR ' + e.message);
             setSource('fly', 'error');
-            if (!flyRetryTimer) flyRetryTimer = setTimeout(function() { flyRetryTimer = null; loadFlights(); }, 90 * 1000);   // proxies are flaky: retry soon once
+            if (!flyRetryTimer) flyRetryTimer = setTimeout(function() { flyRetryTimer = null; loadFlights(); }, 3 * 60 * 1000);   // retry once, no sooner than Avinor's 3-minute poll limit
         }
     }
     var flyRetryTimer = null;
