@@ -107,7 +107,6 @@
         forum:       { label: 'Forum',       status: 'pending', refresh: CONFIG.eventsRefresh,    proxy: 'cors' },
         politi:      { label: 'Politi',      status: 'pending', refresh: CONFIG.policeRefresh,   proxy: 'cors' },
         parkering:   { label: 'Parkering',   status: 'pending', refresh: 5 * 60 * 1000,           proxy: 'cors' },       // Stavanger open data, live garage counts
-        simen:       { label: 'Simen',       status: 'pending', refresh: 30 * 1000,               proxy: 'cors' },   // see simen.js
     };
 
     var preRefreshTimers = {};
@@ -1036,7 +1035,7 @@
     }
 
     function cycleSlide() {
-        if (window.InfoScreen && window.InfoScreen.pauseSlideshow) return;   // slot taken over (simen.js)
+        if (window.InfoScreen && window.InfoScreen.pauseSlideshow) return;   // slot taken over by an add-on script
         if (slideImages.length <= 1) return;
         var slides = diEl.querySelectorAll('.di-slide');
         var dots = diEl.querySelectorAll('.di-dot');
@@ -1849,7 +1848,7 @@
             });
         }
 
-        // Blocks registered by add-on scripts (simen.js etc.)
+        // Blocks registered by add-on scripts
         if (window.InfoScreen) {
             window.InfoScreen.tickerBlocks.forEach(function(fn) {
                 var h = '';
@@ -2983,7 +2982,7 @@
         }, 3000);
     });
 
-    /* ═══ PUBLIC API for add-on scripts (celebration.js / simen.js) ═══ */
+    /* ═══ PUBLIC API for add-on scripts ═══ */
     window.InfoScreen = {
         CONFIG: CONFIG,
         SOURCES: SOURCES,

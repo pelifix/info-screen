@@ -1076,3 +1076,6 @@ body.hide-cursor { cursor: none; }
     33% { transform: translate(30px, -20px); }
     66% { transform: translate(-20px, 15px); }
 }
+
+/* ═══ Celebration canvas (celebration.js: confetti / fireworks, kept for later use) ═══ */
+.celebration-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 9000; }
