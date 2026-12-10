@@ -34,8 +34,8 @@
         feedScrollInterval: 7000,
         maxItemAgeHours: 48,       // news older than this leaves the feed pool...
         minItemsPerSource: 3,      // ...unless it is among a source's newest few (regional feeds are slow)
-        // tu.no serves the strip itself at this URL (image/jpeg, one per date). No CORS needed for an <img>.
-        comicUrl: 'https://www.tu.no/api/widgets/comics?name=lunch&date=',
+        // tu.no's list of strips, newest first; each entry links an image on image.tu.no (an <img> needs no CORS).
+        comicUrl: 'https://www.tu.no/tegneserier/lunch',
         comicCredit: 'Lunch · Børge Lund · tu.no',
         comicRefresh: 60 * 60 * 1000,
         paadagRefresh: 6 * 60 * 60 * 1000,
@@ -89,7 +89,7 @@
         tu:          { label: 'TU',          status: 'pending', refresh: CONFIG.feedRefresh,      proxy: 'rss2json' },
         strompris:   { label: 'Strøm',       status: 'pending', refresh: CONFIG.stromprisRefresh, proxy: 'rss2json' },
         magasin:     { label: 'Magasin',     status: 'pending', refresh: 6 * 60 * 60 * 1000,      proxy: 'none' },       // NVE, weekly (Wed 13:00), sends CORS
-        lunch:       { label: 'Lunch',       status: 'pending', refresh: CONFIG.comicRefresh,     proxy: 'none' },       // image only, nothing to fetch as data
+        lunch:       { label: 'Lunch',       status: 'pending', refresh: CONFIG.comicRefresh,     proxy: 'cors' },       // list page via proxy, image as a plain <img>
         paadag:      { label: 'Historie',    status: 'pending', refresh: CONFIG.paadagRefresh,    proxy: 'none' },       // no.wikipedia, origin=* so no proxy
         trafikk:     { label: 'Trafikk',     status: 'pending', refresh: CONFIG.trafficRefresh,   proxy: 'none' },
         sykkel:      { label: 'Sykkel',      status: 'pending', refresh: CONFIG.bikeCountRefresh, proxy: 'jsonp' },
@@ -673,9 +673,8 @@
         heroEl.insertBefore(newCard, heroEl.querySelector('.hero-divider'));
         void newCard.offsetWidth;
 
-        // Today's strip may not be published yet (or it is a weekend); step back a day at a time.
         var comicImg = newCard.querySelector('.comic-img');
-        if (comicImg) comicImg.onerror = comicStepBack;
+        if (comicImg) comicImg.onerror = comicImgFailed;
 
         // Shrink the hero description a little if it overflows, but keep it readable from across the room;
         // whatever still doesn't fit fades out at the bottom instead of being cut mid-line.
@@ -2320,34 +2319,50 @@
     setInterval(loadParking, SOURCES.parkering.refresh);
 
     /* ═══ LUNCH (comic strip, tu.no) ═══
-       tu.no serves the strip as a plain JPEG per date, so an <img> can load it without a proxy. It is 3:1 and
-       only legible at hero width, hence HERO_PIN and FEED_SKIP: always a hero card, never a feed thumbnail. */
-    var comicOffset = 0;        // days back from today; sticks once a working strip is found
-    function comicDate() { return fmtDateLocal(new Date(Date.now() - comicOffset * 86400000)); }
-    function buildComicCard() {
-        return '<img class="comic-img" src="' + escapeHtml(CONFIG.comicUrl + comicDate()) + '" alt="Lunch">' +
+       tu.no retired its per-date image API (api/widgets/comics, 404 since autumn 2026). Each strip is now an
+       article; the list page /tegneserier/lunch has the newest first, with its image on image.tu.no. The list
+       comes through the CORS proxies; the image itself is a plain <img>. The strip is 3:1 and only legible at
+       hero width, hence HERO_PIN and FEED_SKIP: always a hero card, never a feed thumbnail. */
+    function buildComicCard(src) {
+        return '<img class="comic-img" src="' + escapeHtml(src) + '" alt="Lunch">' +
             '<div class="comic-credit">' + escapeHtml(CONFIG.comicCredit) + '</div>';
     }
-    function comicStepBack(e) {
-        var img = (e && e.target) || this;
-        if (comicOffset >= 4) {
-            console.log('[' + SOURCES.lunch.label + '] tu.no → no strip in the last 4 days');
-            setSource('lunch', 'error');
-            return;
-        }
-        comicOffset++;                                  // weekend or not published yet
-        img.src = CONFIG.comicUrl + comicDate();
-        console.log('[' + SOURCES.lunch.label + '] tu.no → falling back to ' + comicDate());
+    function comicImgFailed() {
+        console.log('[' + SOURCES.lunch.label + '] tu.no → image failed to load');
+        setSource('lunch', 'error');
     }
-    function loadComic() {
-        var pub = new Date();
-        pub.setHours(6, 0, 0, 0);                       // the strip is a morning thing
-        rawFeeds.lunch = [{
-            title: 'Lunch', pubDate: pub.toISOString(), image: 'comic:lunch', source: 'lunch', categories: [],
-        }];
-        console.log('[' + SOURCES.lunch.label + '] tu.no → ' + comicDate());
-        setSource('lunch', 'ok');
-        mergeFeedsAndRender();
+    // Newest strip on the list page: its link, the large JPEG from its <picture>, and its date.
+    function parseComicList(html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var link = doc.querySelector('a[href*="/tegneserie/lunch-"]');
+        if (!link) return null;
+        var pic = link.querySelector('picture');
+        if (!pic) return null;
+        var big = pic.querySelector('source[type="image/jpeg"][media*="min-width"]');
+        var img = pic.querySelector('img');
+        var src = (big && big.getAttribute('srcset')) || (img && img.getAttribute('src')) || '';
+        src = src.split(/\s+/)[0];
+        if (src.indexOf('https://image.tu.no/') !== 0) return null;
+        var art = link.closest('article');
+        var time = art && art.querySelector('time[datetime]');
+        return { src: src, date: time ? time.getAttribute('datetime') : null };
+    }
+    async function loadComic() {
+        try {
+            var strip = parseComicList(await sourceFetch('lunch', CONFIG.comicUrl, { parse: 'text' }));
+            if (!strip) throw new Error('no strip found on the list page');
+            var pub = strip.date ? new Date(strip.date) : new Date();
+            pub.setHours(6, 0, 0, 0);                   // the strip is a morning thing
+            rawFeeds.lunch = [{
+                title: 'Lunch', pubDate: pub.toISOString(), image: 'comic:' + strip.src, source: 'lunch', categories: [],
+            }];
+            console.log('[' + SOURCES.lunch.label + '] tu.no → ' + fmtDateLocal(pub));
+            setSource('lunch', 'ok');
+            mergeFeedsAndRender();
+        } catch (e) {
+            console.log('[' + SOURCES.lunch.label + '] tu.no → ERROR ' + e.message);
+            setSource('lunch', 'error');
+        }
     }
     setTimeout(loadComic, 6000);
     setInterval(loadComic, CONFIG.comicRefresh);
